@@ -60,6 +60,9 @@ h1 { margin-top:6px;font-size:clamp(2.5rem,6vw,4.05rem);line-height:1.12;letter-
 }
 .map-frame.map-dense { height:clamp(315px,48vw,410px) }
 .map-frame canvas { position:absolute;inset:0;width:100%;height:100%;display:block }
+.map-frame[data-pannable="true"] canvas { cursor:grab;touch-action:none }
+.map-frame[data-dragging="true"] canvas { cursor:grabbing }
+.map-frame:focus-visible { outline:2px solid #2678d3;outline-offset:3px }
 .map-north {
   position:absolute;top:11px;left:11px;display:flex;align-items:center;gap:4px;padding:4px 8px;border-radius:99px;
   color:#23465d;font-weight:700;font-size:.68rem
@@ -99,17 +102,15 @@ h1 { margin-top:6px;font-size:clamp(2.5rem,6vw,4.05rem);line-height:1.12;letter-
 .map-pin {
   --pin-color:#086db3;
   position:absolute;z-index:1;display:inline-flex;align-items:center;gap:5px;transform:translate(-50%,-50%);
-  padding:3px;background:transparent;border:0;color:#253948;line-height:1.15;
-  font-size:.77rem;font-weight:740;white-space:nowrap;cursor:pointer
+  padding:3px 7px 3px 3px;border:1px solid #cfdde6;border-radius:100px;background:#fff;color:#1d3549;
+  box-shadow:0 2px 5px #183c5424;line-height:1.15;font-size:.81rem;font-weight:730;white-space:nowrap;cursor:pointer
 }
 .map-pin[data-fee="paid"] { --pin-color:#f3c854 }
-.map-pin-name { text-shadow:0 1px 2px #fff,0 -1px 2px #fff,1px 0 2px #fff,-1px 0 2px #fff }
 .map-pin-number {
-  display:grid;place-items:center;color:#fff;background:var(--pin-color);width:24px;height:24px;
-  border:2px solid #fff;border-radius:50%;box-shadow:0 2px 5px #243f5652;font-size:.72rem;line-height:1
+  display:grid;place-items:center;color:#fff;background:var(--pin-color);width:21px;height:21px;
+  border-radius:50%;font-size:.73rem;line-height:1
 }
-.map-pin[aria-pressed=true] { color:#123f6c;z-index:2 }
-.map-pin[aria-pressed=true] .map-pin-number { transform:scale(1.22);box-shadow:0 2px 8px #26395270 }
+.map-pin[aria-pressed=true] { color:#123f6c;border-color:#528ccd;background:#f2f8ff;z-index:2 }
 .map-pin[data-fee="paid"] .map-pin-number { color:#59420d }
 .place-group { min-width:0;padding:0 24px 3px }
 #day-panels { border-top:1px solid var(--line) }
@@ -166,6 +167,7 @@ dialog::backdrop { background:#17384b59 }
   .route-map { margin-bottom:10px }
   .map-frame { height:260px;border-radius:16px }
   .map-frame.map-dense { height:305px }
+  .map-pin { font-size:.76rem }
   .day { --time-width:76px }
   .time-slot { font-size:.73rem }
   .place-group { padding-inline:11px }
@@ -173,6 +175,7 @@ dialog::backdrop { background:#17384b59 }
 }
 @media(max-width:355px) {
   .calendar-grid { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .map-frame.map-dense { height:370px }
 }
 @media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto } .map-pet-sprite { animation:none } }
 @media(prefers-reduced-transparency:reduce) { .map-controls,.map-north { background:#fff;backdrop-filter:none } }
@@ -592,6 +595,8 @@ function renderedMap(day,items,{compact = false, directionLinks = ()=>[], paidSt
   north.setAttribute("aria-hidden","true");
   frame.append(canvas,north,credits);
   let zoom = 1;
+  let offsetX = 0;
+  let offsetY = 0;
   if (compact) {
     const controls = node("div","map-controls");
     for (const [icon,label,change] of [
@@ -607,12 +612,52 @@ function renderedMap(day,items,{compact = false, directionLinks = ()=>[], paidSt
       button.setAttribute("aria-label",label);
       button.title = label;
       button.addEventListener("click",()=>{
-        zoom = change();
+        const next = change();
+        offsetX = next > 1 ? offsetX * next / zoom : 0;
+        offsetY = next > 1 ? offsetY * next / zoom : 0;
+        zoom = next;
+        frame.dataset.pannable = String(zoom > 1);
+        frame.tabIndex = zoom > 1 ? 0 : -1;
         paint();
       });
       controls.append(button);
     }
     frame.append(controls);
+    let drag = null;
+    let nextPaint = 0;
+    function pan(dx,dy) {
+      offsetX += dx / frame.clientWidth;
+      offsetY += dy / frame.clientHeight;
+      if (nextPaint) return;
+      nextPaint = requestAnimationFrame(()=>{
+        nextPaint = 0;
+        paint();
+      });
+    }
+    canvas.addEventListener("pointerdown",event=>{
+      if (zoom <= 1 || event.button !== 0 || drag) return;
+      drag = {id:event.pointerId,x:event.clientX,y:event.clientY};
+      canvas.setPointerCapture(event.pointerId);
+      frame.dataset.dragging = "true";
+    });
+    canvas.addEventListener("pointermove",event=>{
+      if (drag?.id !== event.pointerId) return;
+      pan(event.clientX-drag.x,event.clientY-drag.y);
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+    });
+    canvas.addEventListener("lostpointercapture",()=>{
+      drag = null;
+      delete frame.dataset.dragging;
+      if (!nextPaint) paint();
+    });
+    frame.addEventListener("keydown",event=>{
+      if (event.target !== frame || zoom <= 1) return;
+      const direction = {ArrowLeft:[34,0],ArrowRight:[-34,0],ArrowUp:[0,34],ArrowDown:[0,-34]}[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      pan(...direction);
+    });
   }
 
   const detail = node("div","map-detail");
@@ -681,8 +726,13 @@ function renderedMap(day,items,{compact = false, directionLinks = ()=>[], paidSt
     const spanX = (Math.max(...longitudes) - Math.min(...longitudes)) * aspect;
     const spanY = Math.max(...latitudes) - Math.min(...latitudes);
     const scale = zoom * Math.min((width - 112) / Math.max(.012,spanX),(height - 92) / Math.max(.009,spanY));
-    const project = ([lat,lng]) => [width / 2 + (lng - midLng) * aspect * scale,height / 2 - (lat - midLat) * scale];
-    const box = [midLat - height / scale / 2,midLat + height / scale / 2,midLng - width / (aspect * scale) / 2,midLng + width / (aspect * scale) / 2];
+    const limit = zoom > 1 ? Math.max(.2,(zoom-1)*.65) : 0;
+    offsetX = Math.max(-limit,Math.min(limit,offsetX));
+    offsetY = Math.max(-limit,Math.min(limit,offsetY));
+    const centerLat = midLat + offsetY * height / scale;
+    const centerLng = midLng - offsetX * width / (aspect * scale);
+    const project = ([lat,lng]) => [width / 2 + (lng - centerLng) * aspect * scale,height / 2 - (lat - centerLat) * scale];
+    const box = [centerLat - height / scale / 2,centerLat + height / scale / 2,centerLng - width / (aspect * scale) / 2,centerLng + width / (aspect * scale) / 2];
 
     function visible([,s,n,w,e]) {
       return !(n < box[0] || s > box[1] || e < box[2] || w > box[3]);
@@ -717,17 +767,17 @@ function renderedMap(day,items,{compact = false, directionLinks = ()=>[], paidSt
       ctx.setLineDash([]);
     }
 
-    ctx.fillStyle = compact ? "#f5efe4" : "#edf2e8";
+    ctx.fillStyle = compact ? "#f1eee7" : "#edf2e8";
     ctx.fillRect(0,0,width,height);
     ctx.lineCap = ctx.lineJoin = "round";
     const detailed = compact && scale > 14000 && mapData.buildings;
-    fill(mapData.sea,compact ? "#9ad8ec" : "#cce5f0");
-    fill(mapData.parks,compact ? "#c3e1aa" : "#ddead7");
-    fill(mapData.water,compact ? "#a1ddeb" : "#cce5f0");
-    if (detailed) fill(mapData.buildings,"#e4d9ca");
+    fill(mapData.sea,compact ? "#b5deeb" : "#cce5f0");
+    fill(mapData.parks,compact ? "#d4e6c7" : "#ddead7");
+    fill(mapData.water,compact ? "#b9e1ed" : "#cce5f0");
+    if (detailed) fill(mapData.buildings,"#e9e3d9");
     for (const [key,color,lineWidth] of [
       ["rivers","#c0dfe9",day.detail ? 6 : 1.4],
-      ["localRoads","#fafcf7",day.detail ? 2 : 0],
+      ["localRoads","#fafcf7",day.detail && !detailed ? 2 : 0],
       ["roads","#fcfcf7",day.detail ? 2.7 : 1.35],
       ["bridges","#fffdf9",2]
     ]) {
@@ -735,8 +785,10 @@ function renderedMap(day,items,{compact = false, directionLinks = ()=>[], paidSt
     }
     if (detailed) {
       const streets = mapData.streetRoads.filter(visible).map(entry=>entry[0]);
-      stroke(streets,"#d7cfbf",2.5);
-      stroke(streets,"#fffcf6",1.6);
+      if (zoom > 1) stroke(streets,"#dcd5ca",2.15);
+      stroke(streets,"#fffcf6",1.5);
+    }
+    if (detailed && zoom > 1.55 && !frame.dataset.dragging) {
       const used = new Set();
       const boxes = [];
       ctx.font = "600 10px system-ui, sans-serif";
@@ -752,7 +804,7 @@ function renderedMap(day,items,{compact = false, directionLinks = ()=>[], paidSt
         ctx.fillText(name,x,y);
         used.add(name);
         boxes.push([x,y]);
-        if (used.size >= (width < 500 ? 12 : 23)) break;
+        if (used.size >= (width < 500 ? 4 : 8)) break;
       }
     }
 
@@ -901,7 +953,8 @@ function renderedTimeline(day,plan) {
     const place = guide[id];
     const info = visitorInfo[id];
     const stop = stopInfo.get(id);
-    const segments = id ? (overrides[id] || (stop.previous === plan.hotel ? [] : [[stop.previous,id,day.dayMode || "walking"]])) : (overrides[time.split("–")[0]] || []);
+    const previous = stop?.previous;
+    const segments = id ? (overrides[id] || (routePlaces[previous] ? [[previous,id,day.dayMode || "walking"]] : [])) : (overrides[time.split("–")[0]] || []);
     const title = place?.name || label;
     const entry = {title,time,copy:copy || stop?.why,place,info,segments};
     const open = node("button","activity-open");
